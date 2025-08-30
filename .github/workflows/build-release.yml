@@ -1,0 +1,322 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '버전 번호 (예: 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pyinstaller
+    
+    - name: Build Windows executable
+      run: |
+        pyinstaller --onefile --windowed `
+          --name "AI Tistory" `
+          --icon assets/icon.ico `
+          --add-data "content_templates;content_templates" `
+          --hidden-import openai `
+          --hidden-import httpx `
+          --hidden-import playwright `
+          --hidden-import customtkinter `
+          --hidden-import PIL `
+          modern_ui.py
+    
+    - name: Create Windows installer
+      run: |
+        # NSIS 스크립트 생성
+        @"
+        !define APPNAME "AI Tistory"
+        !define COMPANYNAME "AI Tistory"
+        !define DESCRIPTION "AI 기반 티스토리 자동 포스팅"
+        !define VERSIONMAJOR 1
+        !define VERSIONMINOR 0
+        !define VERSIONBUILD 0
+        
+        RequestExecutionLevel admin
+        InstallDir "`$PROGRAMFILES\`${COMPANYNAME}\`${APPNAME}"
+        Name "`${COMPANYNAME} - `${APPNAME}"
+        Icon "assets\icon.ico"
+        OutFile "dist\AI_Tistory_Setup.exe"
+        
+        !include "MUI2.nsh"
+        
+        !insertmacro MUI_PAGE_WELCOME
+        !insertmacro MUI_PAGE_DIRECTORY
+        !insertmacro MUI_PAGE_INSTFILES
+        !insertmacro MUI_PAGE_FINISH
+        
+        !insertmacro MUI_UNPAGE_WELCOME
+        !insertmacro MUI_UNPAGE_CONFIRM
+        !insertmacro MUI_UNPAGE_INSTFILES
+        !insertmacro MUI_UNPAGE_FINISH
+        
+        !insertmacro MUI_LANGUAGE "English"
+        !insertmacro MUI_LANGUAGE "Korean"
+        
+        Section "install"
+          SetOutPath "`$INSTDIR"
+          File "dist\AI Tistory.exe"
+          File /r "content_templates"
+          
+          WriteUninstaller "`$INSTDIR\uninstall.exe"
+          
+          # 시작 메뉴 바로가기
+          CreateDirectory "`$SMPROGRAMS\`${COMPANYNAME}"
+          CreateShortcut "`$SMPROGRAMS\`${COMPANYNAME}\`${APPNAME}.lnk" "`$INSTDIR\AI Tistory.exe"
+          CreateShortcut "`$SMPROGRAMS\`${COMPANYNAME}\Uninstall.lnk" "`$INSTDIR\uninstall.exe"
+          
+          # 바탕화면 바로가기
+          CreateShortcut "`$DESKTOP\`${APPNAME}.lnk" "`$INSTDIR\AI Tistory.exe"
+          
+          # 레지스트리 등록
+          WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\`${COMPANYNAME} `${APPNAME}" "DisplayName" "`${APPNAME}"
+          WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\`${COMPANYNAME} `${APPNAME}" "UninstallString" "`$INSTDIR\uninstall.exe"
+          WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\`${COMPANYNAME} `${APPNAME}" "InstallLocation" "`$INSTDIR"
+          WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\`${COMPANYNAME} `${APPNAME}" "Publisher" "`${COMPANYNAME}"
+          WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\`${COMPANYNAME} `${APPNAME}" "DisplayVersion" "`${VERSIONMAJOR}.`${VERSIONMINOR}.`${VERSIONBUILD}"
+        SectionEnd
+        
+        Section "uninstall"
+          Delete "`$INSTDIR\AI Tistory.exe"
+          Delete "`$INSTDIR\uninstall.exe"
+          RMDir /r "`$INSTDIR\content_templates"
+          RMDir "`$INSTDIR"
+          
+          Delete "`$SMPROGRAMS\`${COMPANYNAME}\`${APPNAME}.lnk"
+          Delete "`$SMPROGRAMS\`${COMPANYNAME}\Uninstall.lnk"
+          RMDir "`$SMPROGRAMS\`${COMPANYNAME}"
+          
+          Delete "`$DESKTOP\`${APPNAME}.lnk"
+          
+          DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\`${COMPANYNAME} `${APPNAME}"
+        SectionEnd
+        "@ | Out-File -FilePath installer.nsi -Encoding UTF8
+        
+        # NSIS 설치 및 실행
+        choco install nsis -y
+        & "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
+    
+    - name: Upload Windows artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: windows-installer
+        path: |
+          dist/AI_Tistory_Setup.exe
+          dist/AI Tistory.exe
+
+  build-macos:
+    runs-on: macos-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pyinstaller pillow
+        brew install create-dmg
+    
+    - name: Build macOS app
+      run: |
+        python build_macos.py
+    
+    - name: Sign app (if certificate available)
+      if: env.MACOS_CERTIFICATE
+      env:
+        MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+      run: |
+        echo $MACOS_CERTIFICATE | base64 --decode > certificate.p12
+        security create-keychain -p temp build.keychain
+        security default-keychain -s build.keychain
+        security unlock-keychain -p temp build.keychain
+        security import certificate.p12 -k build.keychain -P $MACOS_CERTIFICATE_PWD -T /usr/bin/codesign
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k temp build.keychain
+        codesign --deep --force --verify --verbose --sign "Developer ID Application" "dist/AI Tistory.app"
+    
+    - name: Upload macOS artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: macos-app
+        path: |
+          dist/AI Tistory.app
+          dist/AI_Tistory.dmg
+
+  build-linux:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Install system dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y python3-tk python3-pil python3-pil.imagetk
+    
+    - name: Install Python dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install pyinstaller
+    
+    - name: Build Linux executable
+      run: |
+        pyinstaller --onefile --windowed \
+          --name "AI_Tistory" \
+          --add-data "content_templates:content_templates" \
+          --hidden-import openai \
+          --hidden-import httpx \
+          --hidden-import playwright \
+          --hidden-import customtkinter \
+          --hidden-import PIL \
+          modern_ui.py
+    
+    - name: Create AppImage
+      run: |
+        # AppImage 생성
+        mkdir -p AppDir/usr/bin
+        mkdir -p AppDir/usr/share/applications
+        mkdir -p AppDir/usr/share/icons/hicolor/256x256/apps
+        
+        cp dist/AI_Tistory AppDir/usr/bin/
+        
+        # Desktop 파일 생성
+        cat > AppDir/usr/share/applications/ai-tistory.desktop << EOF
+        [Desktop Entry]
+        Name=AI Tistory
+        Exec=AI_Tistory
+        Icon=ai-tistory
+        Type=Application
+        Categories=Utility;
+        Comment=AI 기반 티스토리 자동 포스팅
+        EOF
+        
+        # 아이콘 복사 (있으면)
+        if [ -f assets/icon.png ]; then
+          cp assets/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/ai-tistory.png
+        fi
+        
+        # AppImage 도구 다운로드
+        wget https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+        chmod +x appimagetool-x86_64.AppImage
+        
+        # AppImage 생성
+        ./appimagetool-x86_64.AppImage AppDir dist/AI_Tistory.AppImage
+    
+    - name: Upload Linux artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: linux-appimage
+        path: |
+          dist/AI_Tistory
+          dist/AI_Tistory.AppImage
+
+  create-release:
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Download all artifacts
+      uses: actions/download-artifact@v3
+    
+    - name: Create Release
+      id: create_release
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: ${{ github.ref }}
+        release_name: Release ${{ github.ref }}
+        body: |
+          # AI Tistory 자동 포스팅 시스템
+          
+          ## 🚀 새로운 기능
+          - GPT-5-mini API 통합
+          - 자동 폴백 메커니즘
+          - 크로스 플랫폼 지원
+          
+          ## 📦 다운로드
+          - **Windows**: AI_Tistory_Setup.exe (설치 프로그램)
+          - **macOS**: AI_Tistory.dmg (디스크 이미지)
+          - **Linux**: AI_Tistory.AppImage (AppImage)
+          
+          ## 📝 설치 방법
+          
+          ### Windows
+          1. `AI_Tistory_Setup.exe` 다운로드
+          2. 실행하여 설치
+          
+          ### macOS
+          1. `AI_Tistory.dmg` 다운로드
+          2. 열어서 앱을 Applications 폴더로 드래그
+          
+          ### Linux
+          1. `AI_Tistory.AppImage` 다운로드
+          2. 실행 권한 부여: `chmod +x AI_Tistory.AppImage`
+          3. 실행: `./AI_Tistory.AppImage`
+        draft: false
+        prerelease: false
+    
+    - name: Upload Windows Installer
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ steps.create_release.outputs.upload_url }}
+        asset_path: ./windows-installer/AI_Tistory_Setup.exe
+        asset_name: AI_Tistory_Setup.exe
+        asset_content_type: application/octet-stream
+    
+    - name: Upload macOS DMG
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ steps.create_release.outputs.upload_url }}
+        asset_path: ./macos-app/AI_Tistory.dmg
+        asset_name: AI_Tistory.dmg
+        asset_content_type: application/octet-stream
+    
+    - name: Upload Linux AppImage
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ steps.create_release.outputs.upload_url }}
+        asset_path: ./linux-appimage/AI_Tistory.AppImage
+        asset_name: AI_Tistory.AppImage
+        asset_content_type: application/octet-stream
